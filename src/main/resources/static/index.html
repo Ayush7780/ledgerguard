@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LedgerGuard</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d9dde3, #343a44); --muted: light-dark(#5b6472, #9aa4b2); --card: light-dark(#fff, #1b1f26); --accent: light-dark(#0b5fff, #6ea0ff); }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 1000px; margin: 0 auto; padding: 32px 20px; background: light-dark(#f6f7f9, #12151a); }
+  h1 { margin: 0; font-size: 24px; } p { color: var(--muted); margin: 4px 0 20px; }
+  button { font: inherit; padding: 7px 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); } button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); } input { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: inherit; min-width: 260px; } button:disabled { opacity: .5; cursor: default; }
+  #status { margin: 16px 0; font-variant-numeric: tabular-nums; }
+  .break { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 10px 0; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; } .row > :last-child { margin-left: auto; }
+  .muted { color: var(--muted); } .finding { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--muted); }
+  #error { color: light-dark(#b3261e, #ff8a80); }
+</style>
+</head>
+<body>
+<h1>LedgerGuard</h1>
+<p>Send payouts through an unreliable bank, reconcile, then let the investigator explain what went wrong.</p>
+<div class="row" id="roles"><span>Signed in as</span><button data-role="OPERATOR">Operator</button><button data-role="APPROVER">Approver</button><span class="muted">The person who investigates cannot approve.</span></div><br>
+<div class="row"><button id="send">1. Send payouts</button><button id="reconcile">2. Reconcile with bank</button><span></span></div>
+<div id="status" class="muted" aria-live="polite"></div><div id="error" role="alert"></div>
+<div id="breaks"></div>
+<script>
+// Bank narrations are untrusted, so everything is inserted with textContent, never as HTML.
+const $ = id => document.getElementById(id);
+const rupees = p => p == null ? 'none' : '₹' + (p / 100).toLocaleString('en-IN', {minimumFractionDigits: 2});
+function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
+let token, role;
+async function signIn(as) {
+  token = null; role = as;
+  token = (await api('/demo/token/' + as, 'POST')).token;
+  document.querySelectorAll('[data-role]').forEach(b => b.setAttribute('aria-pressed', b.dataset.role === as));
+  await refresh();
+}
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/api' + path, {method, headers: {...(token && {Authorization: 'Bearer ' + token}), ...(body && {'Content-Type': 'application/json'})}, body: body && JSON.stringify(body)});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+}
+function button(label, action) {
+  const b = el('button', label);
+  b.onclick = () => run(b, action);
+  return b;
+}
+async function run(b, action) {
+  b.disabled = true; $('error').textContent = '';
+  try { await action(); await refresh(); } catch (e) { $('error').textContent = e.message; } finally { b.disabled = false; }
+}
+async function refresh() {
+  const [status, breaks] = await Promise.all([api('/demo/status'), api('/breaks')]);
+  $('status').textContent = status.payments.map(p => p.count + ' ' + p.status.toLowerCase()).join(' · ') + ' · ledger total ' + rupees(status.ledgerTotal);
+  const cards = await Promise.all(breaks.map(async b => card(b, (await api(`/breaks/${b.id}/investigations`))[0])));
+  $('breaks').replaceChildren(...cards);
+}
+function card(b, inv) {
+  const c = el('div', null, 'break'), row = el('div', null, 'row');
+  row.append(el('strong', b.type.replaceAll('_', ' ').toLowerCase()), el('span', `ours ${rupees(b.ourAmount)}, bank ${rupees(b.bankAmount)}`), el('span', b.status.toLowerCase(), 'muted'));
+  const actions = el('span');
+  if (b.status === 'OPEN' && (!inv || inv.status === 'REJECTED')) actions.append(button('Investigate', () => api(`/breaks/${b.id}/investigations`, 'POST')));
+  row.append(actions); c.append(row);
+  if (inv) {
+    const f = el('div', null, 'finding'), note = el('input');
+    note.placeholder = 'Note for future cases (optional)'; note.setAttribute('aria-label', 'Note for future cases');
+    f.append(el('div', inv.finding.summary), el('div', `Proposes ${inv.finding.action} · ${inv.finding.confidence} confidence · by ${inv.engine} · ${inv.status.toLowerCase()}`, 'muted'));
+    const d = el('details'); d.append(el('summary', 'Evidence and steps'), el('pre', inv.finding.evidence.join('\n') + '\n\n' + inv.trace.map(t => `${t.step}: ${t.detail}`).join('\n'))); f.append(d);
+    if (inv.status === 'PROPOSED' && role === 'APPROVER') f.append(note, ' ', button('Approve', () => api(`/investigations/${inv.id}/approve`, 'POST', {note: note.value})), ' ', button('Reject', () => api(`/investigations/${inv.id}/reject`, 'POST')));
+    if (inv.status === 'PROPOSED' && role !== 'APPROVER') f.append(el('div', 'Waiting for an approver.', 'muted'));
+    c.append(f);
+  }
+  return c;
+}
+$('send').onclick = e => run(e.target, () => api('/demo/payments', 'POST'));
+$('reconcile').onclick = e => run(e.target, () => api('/demo/reconcile', 'POST'));
+document.querySelectorAll('[data-role]').forEach(b => b.onclick = () => signIn(b.dataset.role).catch(e => $('error').textContent = e.message));
+signIn('OPERATOR').catch(e => $('error').textContent = e.message);
+setInterval(() => token && api('/demo/status').then(s => $('status').textContent = s.payments.map(p => p.count + ' ' + p.status.toLowerCase()).join(' · ') + ' · ledger total ' + rupees(s.ledgerTotal)).catch(() => {}), 1500);
+</script>
+</body>
+</html>

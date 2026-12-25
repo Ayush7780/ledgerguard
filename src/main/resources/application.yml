@@ -1,0 +1,47 @@
+server:
+  port: 8088
+spring:
+  application.name: ledgerguard
+  threads.virtual.enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5544/ledgerguard}
+    username: ${DB_USER:ledgerguard}
+    password: ${DB_PASSWORD:ledgerguard}
+    hikari.maximum-pool-size: 20
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:9094}
+    consumer:
+      group-id: ledgerguard
+      auto-offset-reset: earliest
+    producer:
+      acks: all
+    listener:
+      observation-enabled: true
+management:
+  endpoints.web.exposure.include: health,metrics
+  endpoint.health.probes.enabled: true
+  otlp.metrics.export.enabled: false
+  metrics.distribution.percentiles-histogram.http.server.requests: true
+ledgerguard:
+  # Blank secrets are replaced by random ones at startup. Set them when running more than one instance.
+  callback-secret: ${BANK_CALLBACK_SECRET:}
+  jwt-secret: ${JWT_SECRET:}
+  # Creates the first user, "admin", when set.
+  admin-password: ${ADMIN_PASSWORD:}
+  outbox-delay-ms: 200
+  status-poll-delay-ms: 1000
+  ai:
+    # auto = use Claude when credentials exist, otherwise the rule engine. Or: claude | rules
+    mode: ${AI_MODE:auto}
+    model: ${AI_MODEL:claude-opus-5-6}
+    max-turns: 8
+---
+# Sends metrics and traces to the Grafana container: docker compose --profile observability up -d
+spring.config.activate.on-profile: observability
+management:
+  tracing.sampling.probability: 1.0
+  opentelemetry.tracing.export.otlp.endpoint: ${OTLP_URL:http://localhost:4318}/v1/traces
+  otlp.metrics.export:
+    enabled: true
+    url: ${OTLP_URL:http://localhost:4318}/v1/metrics
+    step: 5s
