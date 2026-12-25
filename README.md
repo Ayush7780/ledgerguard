@@ -1,5 +1,7 @@
 # LedgerGuard
 
+[![CI](https://github.com/Ayush7780/ledgerguard/actions/workflows/ci.yml/badge.svg)](https://github.com/Ayush7780/ledgerguard/actions/workflows/ci.yml)
+
 A payout engine that stays correct when the bank does not, with an AI agent that investigates mismatches and is never able to move money on its own.
 
 **Java 21 · Spring Boot 4 · PostgreSQL + pgvector · Kafka · Claude · OpenTelemetry + Grafana · Docker**
@@ -10,18 +12,28 @@ You send a payout and the bank times out. Did the money move? Retry, and you mig
 
 ## How it works
 
+**Paying safely**
+
 ```mermaid
-flowchart LR
-    API[Payout API] -->|one transaction| DB[(Payment + ledger + outbox)]
-    DB --> Relay[Outbox relay] --> Kafka --> Worker[Payment worker] --> Bank[Unreliable bank]
-    Bank -->|callback, response or inquiry| DB
-    Bank -->|statement| Recon[Reconciliation]
-    DB --> Recon --> Breaks[Breaks]
-    Breaks --> Agent[AI agent, read-only tools] --> Policy{Policy check}
-    Policy -->|rejected, try again| Agent
-    Policy -->|proposal| Person[Second person approves] --> DB
+flowchart TB
+    API[Payout API] -->|one transaction| DB[(Payment, ledger, outbox)]
+    DB --> Kafka[Outbox relay and Kafka]
+    Kafka --> Worker[Payment worker]
+    Worker <-->|pay once, then only ask| Bank[Unreliable bank]
+    Worker -->|settle, release or mark unknown| DB
+```
+
+**Investigating what is left**
+
+```mermaid
+flowchart TB
+    Recon[Reconcile bank statement with ledger] --> Break[Mismatch]
+    Break --> Agent[AI agent with read-only tools]
     Knowledge[(Runbooks and past cases)] --> Agent
-    Person -->|decision and note| Knowledge
+    Agent --> Policy{Policy check}
+    Policy -->|rejected| Agent
+    Policy -->|proposal| Person[Second person approves]
+    Person --> Java[Java rechecks and updates the ledger]
 ```
 
 | Failure | What protects the money |
